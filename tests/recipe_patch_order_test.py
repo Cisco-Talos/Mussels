@@ -18,7 +18,6 @@ limitations under the License.
 
 from pathlib import Path
 
-from mussels import recipe as recipe_module
 from mussels.recipe import BaseRecipe
 
 
@@ -38,27 +37,18 @@ class PatchOrderRecipe(BaseRecipe):
     }
 
 
-def test_recipe_patches_are_applied_in_filename_order(tmp_path, monkeypatch):
+def test_recipe_copies_auxiliary_files_before_applying_patches(tmp_path, monkeypatch):
     patch_dir = tmp_path / "patches"
     patch_dir.mkdir()
-    PatchOrderRecipe.module_file = str(tmp_path / "recipe.yaml")
-
-    applied_patches = []
-
-    class SuccessfulPatch:
-        def apply(self, strip, root):
-            return True
-
-    def load_patch(path):
-        applied_patches.append(Path(path).name)
-        return SuccessfulPatch()
-
-    monkeypatch.setattr(
-        recipe_module.os,
-        "listdir",
-        lambda path: ["0002-second.patch", "0001-first.patch"],
+    (patch_dir / "config.txt").write_text("original\n")
+    (patch_dir / "0001-update.patch").write_text(
+        "--- config.txt\n"
+        "+++ config.txt\n"
+        "@@ -1 +1 @@\n"
+        "-original\n"
+        "+updated\n"
     )
-    monkeypatch.setattr(recipe_module.patch, "fromfile", load_patch)
+    PatchOrderRecipe.module_file = str(tmp_path / "recipe.yaml")
 
     recipe = PatchOrderRecipe(
         toolchain={},
@@ -76,7 +66,7 @@ def test_recipe_patches_are_applied_in_filename_order(tmp_path, monkeypatch):
 
     try:
         assert recipe.build()
-        assert applied_patches == ["0001-first.patch", "0002-second.patch"]
+        assert (Path(recipe.builds["host"]) / "config.txt").read_text() == "updated\n"
     finally:
         for handler in recipe.logger.handlers[:]:
             handler.close()
