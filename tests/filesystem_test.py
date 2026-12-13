@@ -34,7 +34,7 @@ def test_remove_tree_uses_readonly_handler(rmtree):
 
 @patch("mussels.utils.filesystem.platform.system", return_value="Windows")
 @patch("mussels.utils.filesystem.os.chmod")
-@patch("mussels.utils.filesystem.os.stat")
+@patch("mussels.utils.filesystem.os.lstat")
 @patch("mussels.utils.filesystem.os.unlink")
 def test_remove_readonly_retries_on_windows(unlink, path_stat, chmod, system):
     path_stat.return_value.st_mode = stat.S_IREAD
@@ -48,7 +48,7 @@ def test_remove_readonly_retries_on_windows(unlink, path_stat, chmod, system):
 
 @patch("mussels.utils.filesystem.platform.system", return_value="Windows")
 @patch("mussels.utils.filesystem.os.chmod")
-@patch("mussels.utils.filesystem.os.stat")
+@patch("mussels.utils.filesystem.os.lstat")
 def test_remove_readonly_preserves_writable_entry_error(path_stat, chmod, system):
     path_stat.return_value.st_mode = stat.S_IWRITE
     error = PermissionError("access denied")
@@ -62,7 +62,22 @@ def test_remove_readonly_preserves_writable_entry_error(path_stat, chmod, system
 
 @patch("mussels.utils.filesystem.platform.system", return_value="Windows")
 @patch("mussels.utils.filesystem.os.chmod")
-@patch("mussels.utils.filesystem.os.stat")
+@patch("mussels.utils.filesystem.os.lstat")
+def test_remove_readonly_does_not_chmod_symlink_target(path_lstat, chmod, system):
+    path_lstat.return_value.st_mode = stat.S_IFLNK | stat.S_IREAD
+    error = PermissionError("access denied")
+
+    with pytest.raises(PermissionError) as raised:
+        _remove_readonly(os.unlink, "example-link", (PermissionError, error, None))
+
+    assert raised.value is error
+    path_lstat.assert_called_once_with("example-link")
+    chmod.assert_not_called()
+
+
+@patch("mussels.utils.filesystem.platform.system", return_value="Windows")
+@patch("mussels.utils.filesystem.os.chmod")
+@patch("mussels.utils.filesystem.os.lstat")
 def test_remove_readonly_preserves_scandir_error(path_stat, chmod, system):
     error = PermissionError("scan denied")
 

@@ -34,7 +34,10 @@ def _remove_readonly(function, path, exception_info):
     ):
         raise exception
 
-    mode = os.stat(path).st_mode
+    mode = os.lstat(path).st_mode
+    if stat.S_ISLNK(mode):
+        raise exception
+
     if mode & stat.S_IWRITE:
         raise exception
 
