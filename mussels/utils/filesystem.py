@@ -27,10 +27,18 @@ def _remove_readonly(function, path, exception_info):
     Make a read-only Windows path writable and retry its removal.
     """
     exception = exception_info[1]
-    if platform.system() != "Windows" or not isinstance(exception, PermissionError):
+    if (
+        platform.system() != "Windows"
+        or not isinstance(exception, PermissionError)
+        or function not in (os.unlink, os.rmdir)
+    ):
         raise exception
 
-    os.chmod(path, os.stat(path).st_mode | stat.S_IWRITE)
+    mode = os.stat(path).st_mode
+    if mode & stat.S_IWRITE:
+        raise exception
+
+    os.chmod(path, mode | stat.S_IWRITE)
     function(path)
 
 

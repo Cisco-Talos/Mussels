@@ -16,6 +16,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 """
 
+import os
 import stat
 from unittest.mock import Mock, patch
 
@@ -34,15 +35,43 @@ def test_remove_tree_uses_readonly_handler(rmtree):
 @patch("mussels.utils.filesystem.platform.system", return_value="Windows")
 @patch("mussels.utils.filesystem.os.chmod")
 @patch("mussels.utils.filesystem.os.stat")
-def test_remove_readonly_retries_on_windows(path_stat, chmod, system):
+@patch("mussels.utils.filesystem.os.unlink")
+def test_remove_readonly_retries_on_windows(unlink, path_stat, chmod, system):
     path_stat.return_value.st_mode = stat.S_IREAD
-    remove = Mock()
     error = PermissionError("read-only")
 
-    _remove_readonly(remove, "example", (PermissionError, error, None))
+    _remove_readonly(unlink, "example", (PermissionError, error, None))
 
     chmod.assert_called_once_with("example", stat.S_IREAD | stat.S_IWRITE)
-    remove.assert_called_once_with("example")
+    unlink.assert_called_once_with("example")
+
+
+@patch("mussels.utils.filesystem.platform.system", return_value="Windows")
+@patch("mussels.utils.filesystem.os.chmod")
+@patch("mussels.utils.filesystem.os.stat")
+def test_remove_readonly_preserves_writable_entry_error(path_stat, chmod, system):
+    path_stat.return_value.st_mode = stat.S_IWRITE
+    error = PermissionError("access denied")
+
+    with pytest.raises(PermissionError) as raised:
+        _remove_readonly(os.unlink, "example", (PermissionError, error, None))
+
+    assert raised.value is error
+    chmod.assert_not_called()
+
+
+@patch("mussels.utils.filesystem.platform.system", return_value="Windows")
+@patch("mussels.utils.filesystem.os.chmod")
+@patch("mussels.utils.filesystem.os.stat")
+def test_remove_readonly_preserves_scandir_error(path_stat, chmod, system):
+    error = PermissionError("scan denied")
+
+    with pytest.raises(PermissionError) as raised:
+        _remove_readonly(os.scandir, "example", (PermissionError, error, None))
+
+    assert raised.value is error
+    path_stat.assert_not_called()
+    chmod.assert_not_called()
 
 
 @patch("mussels.utils.filesystem.platform.system", return_value="Linux")
