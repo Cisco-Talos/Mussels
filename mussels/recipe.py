@@ -487,15 +487,9 @@ class BaseRecipe(object):
                 self.logger.info(
                     f"Applying patches to {nvc_str(self.name, self.version)} ({self.target}) build directory ..."
                 )
-                for patchfile in os.listdir(self.patch_dir):
-                    if patchfile.endswith(".diff") or patchfile.endswith(".patch"):
-                        self.logger.info(f"Attempting to apply patch: {patchfile}")
-                        pset = patch.fromfile(os.path.join(self.patch_dir, patchfile))
-                        patched = pset.apply(1, root=self.builds[self.target])
-                        if not patched:
-                            self.logger.error(f"Patch failed!")
-                            return False
-                    else:
+                patchfiles = sorted(os.listdir(self.patch_dir))
+                for patchfile in patchfiles:
+                    if not (patchfile.endswith(".diff") or patchfile.endswith(".patch")):
                         self.logger.info(
                             f"Copying new file {patchfile} to {nvc_str(self.name, self.version)} ({self.target}) build directory ..."
                         )
@@ -503,6 +497,15 @@ class BaseRecipe(object):
                             os.path.join(self.patch_dir, patchfile),
                             os.path.join(self.builds[self.target], patchfile),
                         )
+
+                for patchfile in patchfiles:
+                    if patchfile.endswith(".diff") or patchfile.endswith(".patch"):
+                        self.logger.info(f"Attempting to apply patch: {patchfile}")
+                        pset = patch.fromfile(os.path.join(self.patch_dir, patchfile))
+                        patched = pset.apply(1, root=self.builds[self.target])
+                        if not patched:
+                            self.logger.error(f"Patch failed!")
+                            return False
 
                 with open(
                     os.path.join(self.builds[self.target], "_mussles.patched"), "w"
