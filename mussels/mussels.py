@@ -1899,7 +1899,7 @@ class Mussels:
         else:
             self.logger.info(f"No Mussels directory to clear.")
 
-    def config_trust_cookbook(self, cookbook):
+    def config_trust_cookbook(self, cookbook) -> bool:
         """
         Update config to indicate that a given cookbook is trusted.
         """

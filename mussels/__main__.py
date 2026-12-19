@@ -136,7 +136,8 @@ def cookbook_trust(cookbook, yes):
         if response != "y" and response != "yes":
             return
 
-    my_mussels.config_trust_cookbook(cookbook)
+    if not my_mussels.config_trust_cookbook(cookbook):
+        sys.exit(1)
 
 
 @cookbook.command("add")
