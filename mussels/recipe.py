@@ -369,6 +369,14 @@ class BaseRecipe(object):
             tar.extractall(os.path.join(self.work_dir, self.target))
             tar.close()
 
+        if not os.path.isdir(self.builds[self.target]):
+            self.logger.error(
+                f"Archive {self.archive} did not extract the expected directory "
+                f"{self.builds[self.target]}. Set archive_name_change in the recipe "
+                "if the source directory has a different name."
+            )
+            return False
+
         return True
 
     def _run_script(self, target, name, script) -> bool:
