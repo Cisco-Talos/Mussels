@@ -8,6 +8,26 @@
 > - Fixed: 🐛
 > - Security: 🛡
 
+## Version 0.6.0
+
+➕ Generate an SPDX 2.3 software bill of materials with `msl build --sbom`.
+  Mussels writes `sbom.spdx.json` to the install directory after a successful
+  build.
+
+🐛 Copy auxiliary recipe files before applying patches in filename order.
+
+🐛 Remove read-only files when cleaning or rebuilding recipes on Windows.
+
+🐛 Report the expected source directory when an archive extracts into a
+  differently named directory.
+
+🐛 Reject trust requests for unknown cookbooks.
+
+🐛 Resolve recipe dependencies from the correct cookbook and show recipe
+  names when reporting a dependency cycle.
+
+🐛 Keep dry runs from executing recipes with no required tools.
+
 ## Version 0.5.0
 
 ➕ Support for downloading recipe source code using Git.
