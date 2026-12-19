@@ -8,6 +8,7 @@ from click.testing import CliRunner
 import pytest
 
 from mussels.mussels import Mussels
+from mussels.utils.sbom import write_sbom
 from mussels.utils.versions import NVC
 
 
@@ -86,6 +87,22 @@ def test_sbom_write_failure_fails_build(tmp_path, monkeypatch):
     result = CliRunner().invoke(cli, ["build", root.name, "-t", "host", "--sbom"])
     assert result.exit_code == 1
     assert not list(tmp_path.glob(".mussels-sbom-*"))
+
+
+def test_sbom_omits_authenticated_source_urls(tmp_path):
+    root = NVC("bundle", "1", "local")
+    library = NVC("library", "2", "local")
+    destination = tmp_path / "sbom.spdx.json"
+    write_sbom(destination, root, {root: {library}, library: set()}, {
+        root: {"git": "https://user:example-password@example.org/repo.git", "tag": "v1"},
+        library: {"uri": "https://example.org/library.tar.gz?signature=example-signature"},
+    }, "host")
+
+    document = json.loads(destination.read_text(encoding="utf-8"))
+    assert len(document["packages"]) == 2
+    for package in document["packages"]:
+        assert package["downloadLocation"] == "NOASSERTION"
+        assert "sourceInfo" not in package
 
 
 def test_cycle_is_reported_as_recipe_edges():

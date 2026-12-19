@@ -40,6 +40,7 @@ import requests
 import urllib.request
 import patch
 
+from mussels.utils.filesystem import remove_tree
 from mussels.utils.versions import pick_platform, nvc_str
 
 
@@ -226,7 +227,7 @@ class BaseRecipe(object):
                 f"--rebuild: Removing previous {self.target} build directory:"
             )
             self.logger.info(f"   {self.builds[self.target]}")
-            shutil.rmtree(self.builds[self.target])
+            remove_tree(self.builds[self.target])
             self.prior_build_exists = False
 
         # Create empty build directory
@@ -274,7 +275,7 @@ class BaseRecipe(object):
                 f"--rebuild: Removing previous {self.target} build directory:"
             )
             self.logger.info(f"   {self.builds[self.target]}")
-            shutil.rmtree(self.builds[self.target])
+            remove_tree(self.builds[self.target])
             self.prior_build_exists = False
 
         # Clone the repository
@@ -332,7 +333,7 @@ class BaseRecipe(object):
                 f"--rebuild: Removing previous {self.target} build directory:"
             )
             self.logger.info(f"   {self.builds[self.target]}")
-            shutil.rmtree(self.builds[self.target])
+            remove_tree(self.builds[self.target])
             self.prior_build_exists = False
 
         os.makedirs(os.path.join(self.work_dir, self.target), exist_ok=True)
