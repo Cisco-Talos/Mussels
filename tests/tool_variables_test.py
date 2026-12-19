@@ -1,7 +1,7 @@
 """
 Copyright (C) 2021 Cisco Systems, Inc. and/or its affiliates. All rights reserved.
 
-Tests for versions.py utility functions
+Integration coverage for tool variables, builds, and SBOM output.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -16,173 +16,95 @@ See the License for the specific language governing permissions and
 limitations under the License.
 """
 
+import io
 import json
-import logging
-import multiprocessing
-import os
-import unittest
-import tempfile
-import shutil
-import sys
-import platform
 from pathlib import Path
-import http.server
-import socketserver
-from multiprocessing import Process, Pipe
+import stat
+import subprocess
+import sys
 import tarfile
-import time
 
-import pytest
-
-from mussels.mussels import Mussels
-
-def execute_build(stdout, stderr):
-    sys.stdout = stdout.fileno()
-    sys.stderr = stderr.fileno()
-
-    my_mussels = Mussels(
-        install_dir=os.getcwd(),
-        work_dir=os.getcwd(),
-        log_dir=os.getcwd(),
-        download_dir=os.getcwd(),
-    )
-
-    results = []
-
-    success = my_mussels.build_recipe(
-        recipe="foobar",
-        version="",
-        cookbook="",
-        target="host",
-        results=results,
-        dry_run=False,
-        rebuild=False
-    )
-
-    stdout.send("The End")
-    stdout.close()
-    stderr.close()
-
-    if success == False:
-        sys.exit(1)
-
-    sys.exit(0)
-
-def host_server():
-    '''
-    Host files in the current directory on port 8000.
-    '''
-    PORT = 8000
-    Handler = http.server.SimpleHTTPRequestHandler
-    with socketserver.TCPServer(("", PORT), Handler) as httpd:
-        print("serving at port", PORT)
-        httpd.serve_forever()
+import yaml
 
 
-class TC(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        TC.path_tmp = Path(tempfile.mkdtemp(prefix="msl-test-"))
-        TC.savedir = os.getcwd()
-        os.chdir(str(TC.path_tmp))
+def test_build_installs_tool_output_and_rebuilds_readonly_work_tree(tmp_path):
+    recipes = tmp_path / "recipes"
+    recipes.mkdir()
+    data = tmp_path / "data"
+    downloads = data / "cache" / "downloads"
+    downloads.mkdir(parents=True)
 
-        (TC.path_tmp / "foo.yaml").write_text(f'''
-name: python
-version: "3"
-mussels_version: "0.3"
-type: tool
-platforms:
-  Posix:
-    file_checks:
-      - {sys.executable}
-    variables:
-      foo: Hello World!
-  Windows:
-    file_checks:
-      - {sys.executable}
-    variables:
-      foo: Hello World!
-''')
+    # Preload the download cache to exercise real archive extraction offline.
+    with tarfile.open(downloads / "fixture.tar.gz", "w:gz") as archive:
+        payload = b"fixture source"
+        source = tarfile.TarInfo("fixture/source.txt")
+        source.size = len(payload)
+        archive.addfile(source, io.BytesIO(payload))
 
-        # Make a foo.tar.gz package that the recipe build can download & extract.
-        (TC.path_tmp / 'foo').mkdir()
-        (TC.path_tmp / 'foo' / "foo.txt").write_text("Hello, World!\n")
-        with tarfile.open(str(TC.path_tmp / "foo.tar.gz"), "w:gz") as tar:
-            tar.add("foo")
+    tool = {
+        "name": "python",
+        "version": "3",
+        "mussels_version": "0.3",
+        "type": "tool",
+        "platforms": {},
+    }
+    recipe = {
+        "name": "fixture",
+        "version": "1.2.3",
+        "mussels_version": "0.3",
+        "type": "recipe",
+        "source": {"uri": "https://example.com/fixture.tar.gz"},
+        "platforms": {},
+    }
+    for platform in ("Posix", "Windows"):
+        tool["platforms"][platform] = {
+            "file_checks": [sys.executable],
+            "variables": {"message": "Hello World!"},
+        }
+        recipe["platforms"][platform] = {"host": {
+            "build_script": {"make": "echo {python.message}> message.txt"},
+            "dependencies": [],
+            "required_tools": ["python"],
+            "install_paths": {"share": ["message.txt"]},
+        }}
+    (recipes / "tool.yaml").write_text(yaml.safe_dump(tool), encoding="utf-8")
+    (recipes / "recipe.yaml").write_text(yaml.safe_dump(recipe), encoding="utf-8")
 
-        TC.p = Process(target=host_server)
-        TC.p.start()
+    # Keep the data directory local to the test and close build logs when the
+    # CLI process exits, which lets Windows clean up the temporary directory.
+    invoke = """
+from functools import partial
+import sys
+sys.path.insert(0, sys.argv[1])
+from mussels import __main__ as cli
+cli.Mussels = partial(cli.Mussels, data_dir=sys.argv[2])
+cli.cli(sys.argv[3:], prog_name="msl")
+"""
+    command = [
+        sys.executable, "-c", invoke, str(Path(__file__).resolve().parents[1]),
+        str(data), "build", "fixture", "--target", "host", "--sbom",
+    ]
 
-    @classmethod
-    def tearDownClass(cls):
-        TC.p.terminate()
-        TC.p.kill()
-        os.chdir(TC.savedir)
-        shutil.rmtree(str(TC.path_tmp))
+    result = subprocess.run(command, cwd=recipes, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
 
-    def setUp(self):
-        pass
+    install_dir = data / "install" / "host"
+    assert (install_dir / "share" / "message.txt").read_text().strip() == "Hello World!"
+    sbom_path = install_dir / "sbom.spdx.json"
+    sbom = json.loads(sbom_path.read_text(encoding="utf-8"))
+    assert sbom["documentDescribes"] == [sbom["packages"][0]["SPDXID"]]
+    assert [(package["name"], package["versionInfo"]) for package in sbom["packages"]] == [("fixture", "1.2.3")]
 
-    def tearDown(self):
-        pass
+    stale_file = data / "cache" / "work" / "host" / "fixture" / "stale.txt"
+    stale_file.write_text("left over from the old build", encoding="utf-8")
+    stale_file.chmod(stat.S_IREAD)
+    try:
+        result = subprocess.run([*command, "--rebuild"], cwd=recipes, capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert not stale_file.exists()
+    finally:
+        if stale_file.exists():
+            stale_file.chmod(stat.S_IREAD | stat.S_IWRITE)
 
-    def test_0_basic_variable(self):
-        (TC.path_tmp / "foobar.yaml").write_text('''
-name: foobar
-version: "1.2.3"
-url: https://www.example.com/foo.tar.gz
-mussels_version: "0.3"
-type: recipe
-platforms:
-  Posix:
-    host:
-      build_script:
-        make: |
-          echo "{python.foo}"
-      dependencies: []
-      required_tools:
-        - python
-  Windows:
-    host:
-      build_script:
-        make: |
-          echo "{python.foo}"
-      dependencies: []
-      required_tools:
-        - python
-''')
-
-        my_mussels = Mussels(
-            install_dir=os.getcwd(),
-            work_dir=os.getcwd(),
-            log_dir=os.getcwd(),
-            download_dir=os.getcwd(),
-            log_level="DEBUG"
-        )
-
-        results = []
-
-        success = my_mussels.build_recipe(
-            recipe="foobar",
-            version="",
-            cookbook="",
-            target="host",
-            results=results,
-            dry_run=False,
-            rebuild=False
-        )
-
-        logging.shutdown()
-
-        # Find the foobar log
-        for i in os.listdir(str(TC.path_tmp)):
-            if (TC.path_tmp / i).is_file() and i.startswith('foobar-1.2.3'):
-                text = (TC.path_tmp / i).read_text()
-                break
-
-        print(f"Checking for 'Hello World!' in:\n\n{text}")
-
-        assert "Hello World!" in text
-
-if __name__ == "__main__":
-    pytest.main(args=["-v", os.path.abspath(__file__)])
+    rebuilt_sbom = json.loads(sbom_path.read_text(encoding="utf-8"))
+    assert rebuilt_sbom["documentNamespace"] != sbom["documentNamespace"]

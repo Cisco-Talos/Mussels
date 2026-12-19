@@ -17,6 +17,7 @@ limitations under the License.
 """
 
 from pathlib import Path
+import os
 
 from mussels.recipe import BaseRecipe
 
@@ -42,12 +43,25 @@ def test_recipe_copies_auxiliary_files_before_applying_patches(tmp_path, monkeyp
     patch_dir.mkdir()
     (patch_dir / "config.txt").write_text("original\n")
     (patch_dir / "0001-update.patch").write_text(
-        "--- config.txt\n"
-        "+++ config.txt\n"
+        "--- old/config.txt\n"
+        "+++ new/config.txt\n"
         "@@ -1 +1 @@\n"
         "-original\n"
         "+updated\n"
     )
+    (patch_dir / "0002-final.diff").write_text(
+        "--- old/config.txt\n"
+        "+++ new/config.txt\n"
+        "@@ -1 +1 @@\n"
+        "-updated\n"
+        "+final\n"
+    )
+    listdir = os.listdir
+    def reverse_patch_order(path="."):
+        if path == str(patch_dir):
+            return ["0002-final.diff", "0001-update.patch", "config.txt"]
+        return listdir(path)
+    monkeypatch.setattr(os, "listdir", reverse_patch_order)
     PatchOrderRecipe.module_file = str(tmp_path / "recipe.yaml")
 
     recipe = PatchOrderRecipe(
@@ -66,7 +80,7 @@ def test_recipe_copies_auxiliary_files_before_applying_patches(tmp_path, monkeyp
 
     try:
         assert recipe.build()
-        assert (Path(recipe.builds["host"]) / "config.txt").read_text() == "updated\n"
+        assert (Path(recipe.builds["host"]) / "config.txt").read_text() == "final\n"
     finally:
         for handler in recipe.logger.handlers[:]:
             handler.close()

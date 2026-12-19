@@ -22,7 +22,28 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from mussels.mussels import Mussels
 from mussels.utils.filesystem import _remove_readonly, remove_tree
+
+
+def test_clean_all_removes_readonly_cookbook_files(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    data_dir = tmp_path / "mussels-data"
+    mussels = Mussels(data_dir=str(data_dir))
+    pack = data_dir / "cookbooks" / "example" / ".git" / "objects" / "pack" / "example.pack"
+    pack.parent.mkdir(parents=True)
+    pack.write_bytes(b"read-only fixture")
+    pack.chmod(stat.S_IREAD)
+
+    try:
+        mussels.clean_all()
+        assert not data_dir.exists()
+    finally:
+        if pack.exists():
+            pack.chmod(stat.S_IREAD | stat.S_IWRITE)
+        mussels.filehandler.close()
+        if mussels.filehandler in mussels.logger.handlers:
+            mussels.logger.removeHandler(mussels.filehandler)
 
 
 @patch("mussels.utils.filesystem.shutil.rmtree")
