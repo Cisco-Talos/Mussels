@@ -56,6 +56,18 @@ Build a specific version of a recipe from a specific cookbook:
 
 > `msl build openssl -v 1.1.0j -c clamav`
 
+Write an SPDX 2.3 JSON software bill of materials (SBOM) for the recipe and
+its resolved dependencies:
+
+> `msl build openssl --sbom`
+
+Mussels writes `sbom.spdx.json` in the target's install directory after a
+successful build. With `--install`, it writes directly to that directory.
+The document covers the recipes in this invocation, including collections
+and their dependencies. It describes the recipe graph and declared source
+locations. A dry run or failed build leaves any existing SBOM in place.
+If Mussels cannot write the requested SBOM, the command fails.
+
 ## Create your own recipes
 
 A recipe is just a YAML file containing metadata about where to find, and how to build, a specific version of a given project.  The easiest way to create your own recipe is to copy an existing recipe.

@@ -46,6 +46,7 @@ import mussels.bookshelf
 import mussels.recipe
 import mussels.tool
 from mussels.utils.filesystem import remove_tree
+from mussels.utils.sbom import write_sbom
 from mussels.utils.versions import (
     NVC,
     nvc_str,
@@ -597,10 +598,7 @@ class Mussels:
             return result
 
         # If the user specified a custom install directory, then don't add the target arch subdirectory.
-        if self.custom_install_dir == True:
-            install_dir = self.install_dir
-        else:
-            install_dir = os.path.join(self.install_dir, target)
+        install_dir = self._target_install_dir(target)
 
         recipe_object = recipe_class(
             toolchain=toolchain,
@@ -664,8 +662,21 @@ class Mussels:
                     break
         return nvc
 
+    def _target_install_dir(self, target: str) -> str:
+        if self.custom_install_dir:
+            return self.install_dir
+        return os.path.join(self.install_dir, target)
+
+    def _recipe_dependencies(self, recipe: NVC, platform: str, target: str) -> list:
+        recipe_class = self.recipes[recipe.name][recipe.version][recipe.cookbook]
+        matching_platform = pick_platform(platform, recipe_class.platforms.keys())
+        return [
+            dependency if ":" in dependency else f"{recipe.cookbook}:{dependency}"
+            for dependency in recipe_class.platforms[matching_platform][target].get("dependencies", [])
+        ]
+
     def _identify_build_recipes(
-        self, recipe: str, chain: list, platform: str, target: str
+        self, recipe: str, chain: tuple, platform: str, target: str
     ) -> list:
         """
         Identify all recipes that must be built given a specific recipe.
@@ -677,103 +688,74 @@ class Mussels:
         """
         recipe_nvc = self._get_recipe_version(recipe, platform, target)
 
-        if (len(chain) > 0) and (recipe_nvc.name == chain[0]):
-            raise ValueError(f"Circular dependencies found! {chain}")
-        chain.append(recipe_nvc.name)
+        if recipe_nvc in chain:
+            cycle = " -> ".join(nvc_str(*item) for item in (*chain, recipe_nvc))
+            raise ValueError(f"Circular dependencies found: {cycle}")
 
-        recipes = []
-
-        recipes.append(recipe)
-
-        # Verify that recipe supports current platform.
-        platform_options = self.recipes[recipe_nvc.name][recipe_nvc.version][
-            recipe_nvc.cookbook
-        ].platforms.keys()
-        matching_platform = pick_platform(platform, platform_options)
-        if matching_platform == "":
-            # recipe doesn't support current platform.
-            # TODO: see if next recipe does.
-            pass
-
-        # verify that recipe supports requested target architecture
-
-        if (
-            "dependencies"
-            in self.recipes[recipe_nvc.name][recipe_nvc.version][
-                recipe_nvc.cookbook
-            ].platforms[matching_platform][target]
-        ):
-            dependencies = self.recipes[recipe_nvc.name][recipe_nvc.version][
-                recipe_nvc.cookbook
-            ].platforms[matching_platform][target]["dependencies"]
-            for dependency in dependencies:
-                if ":" not in dependency:
-                    # If the cookbook isn't explicitly specified for the dependency,
-                    # select the recipe from the current cookbook.
-                    dependency = f"{recipe_nvc.cookbook}:{dependency}"
-
-                try:
-                    recipes += self._identify_build_recipes(
-                        dependency, chain, platform, target
-                    )
-                except Exception as exc:
-                    raise Exception(f"The {dependency} recipe, required by {nvc_str(recipe_nvc.name, recipe_nvc.version, recipe_nvc.cookbook)} has dependency issues...\n{exc}")
+        recipes = [recipe]
+        for dependency in self._recipe_dependencies(recipe_nvc, platform, target):
+            try:
+                recipes += self._identify_build_recipes(
+                    dependency, (*chain, recipe_nvc), platform, target
+                )
+            except Exception as exc:
+                raise ValueError(
+                    f"The {dependency} recipe, required by {nvc_str(*recipe_nvc)}, "
+                    f"has dependency issues:\n{exc}"
+                ) from exc
 
         return recipes
 
-    def _get_build_batches(self, recipe: str, platform: str, target: str) -> list:
+    def _resolve_build_graph(self, recipe: str, platform: str, target: str) -> tuple:
         """
-        Get list of build batches that can be built concurrently.
+        Resolve the root recipe and its dependency graph.
 
         Args:
             recipe:    A recipes string in the format [cookbook:]recipe[==version].
         """
         # Identify all recipes that must be built given list of desired builds.
         try:
-            all_recipes = set(self._identify_build_recipes(recipe, [], platform, target))
+            requests = self._identify_build_recipes(recipe, (), platform, target)
         except Exception as exc:
             raise Exception(f"Failed to assemble dependency chain for {recipe} on {platform} ({target}):\n{exc}")
 
-        # Build a map of recipes (name,version) tuples to sets of dependency (name,version,cookbook) tuples
-        nvc_to_deps = {}
-        for recipe in all_recipes:
-            recipe_nvc = self._get_recipe_version(recipe, platform, target)
-            platform_options = self.recipes[recipe_nvc.name][recipe_nvc.version][
-                recipe_nvc.cookbook
-            ].platforms.keys()
-            matching_platform = pick_platform(platform, platform_options)
+        # Discovery narrows compatible versions. Use those choices for both
+        # scheduling and the SBOM.
+        resolved = {
+            request: self._get_recipe_version(request, platform, target)
+            for request in dict.fromkeys(requests)
+        }
+        graph = {}
+        for item in resolved.values():
+            graph[item] = set()
+            for dependency in self._recipe_dependencies(item, platform, target):
+                if dependency not in resolved:
+                    raise ValueError(
+                        f"{nvc_str(*item)} requires {dependency}, which is missing "
+                        "from the resolved build graph."
+                    )
+                graph[item].add(resolved[dependency])
+        return resolved[recipe], graph
 
-            if (
-                "dependencies"
-                in self.recipes[recipe_nvc.name][recipe_nvc.version][
-                    recipe_nvc.cookbook
-                ].platforms[matching_platform][target]
-            ):
-                dependencies = self.recipes[recipe_nvc.name][recipe_nvc.version][
-                    recipe_nvc.cookbook
-                ].platforms[matching_platform][target]["dependencies"]
-            else:
-                dependencies = []
-            nvc_to_deps[recipe_nvc] = set(
-                [
-                    self._get_recipe_version(dependency, platform, target)
-                    for dependency in dependencies
-                ]
-            )
-
+    @staticmethod
+    def _get_build_batches(graph: dict) -> list:
+        """Schedule the resolved graph without modifying its dependency edges."""
+        nvc_to_deps = {item: set(deps) for item, deps in graph.items()}
         batches = []
 
         # While there are dependencies to solve...
         while nvc_to_deps:
 
             # Get all recipes with no dependencies
-            ready = {recipe for recipe, deps in nvc_to_deps.items() if not deps}
+            ready = sorted(recipe for recipe, deps in nvc_to_deps.items() if not deps)
 
             # If there aren't any, we have a loop in the graph
             if not ready:
-                msg = "Circular dependencies found!\n"
-                msg += json.dumps(nvc_to_deps, indent=4)
-                raise ValueError(msg)
+                blocked = "\n".join(
+                    f"{nvc_str(*item)} -> {', '.join(nvc_str(*dep) for dep in sorted(deps))}"
+                    for item, deps in sorted(nvc_to_deps.items())
+                )
+                raise ValueError(f"Circular dependencies found:\n{blocked}")
 
             # Remove them from the dependency graph
             for recipe in ready:
@@ -888,6 +870,8 @@ class Mussels:
         results: list,
         dry_run: bool = False,
         rebuild: bool = False,
+        *,
+        sbom: bool = False,
     ) -> bool:
         """
         Execute a build of a recipe.
@@ -900,6 +884,7 @@ class Mussels:
             results:    (out) A list of dictionaries describing the results of the build.
             dry_run:    (optional) Don't actually build, just print the build chain.
             rebuild:    (optional) Rebuild the entire dependency chain.
+            sbom:       (optional) Write an SPDX SBOM after a successful build.
         """
 
         def print_results(results: list):
@@ -927,8 +912,6 @@ class Mussels:
             return False
 
 
-        batches: List[dict] = []
-
         recipe_str = nvc_str(recipe, version, cookbook)
 
         if target == "":
@@ -940,9 +923,10 @@ class Mussels:
                 target = "host"
 
         try:
-            batches = self._get_build_batches(
+            root, graph = self._resolve_build_graph(
                 recipe_str, platform=platform.system(), target=target
             )
+            batches = self._get_build_batches(graph)
         except Exception as exc:
             self.logger.error(f"{recipe_str} build failed!")
             for line in str(exc).split('\n'):
@@ -1083,7 +1067,7 @@ class Mussels:
                             self.logger.debug(
                                 f"        {nvc_str(tool_nvc.name, tool_nvc.version, tool_nvc.cookbook)}"
                             )
-                        continue
+                    continue
 
                 if failure:
                     self.logger.warning(
@@ -1108,6 +1092,18 @@ class Mussels:
 
         if failure:
             return False
+        if sbom and not dry_run:
+            destination = Path(self._target_install_dir(target)) / "sbom.spdx.json"
+            sources = {}
+            for item in graph:
+                recipe_class = self.recipes[item.name][item.version][item.cookbook]
+                sources[item] = {} if recipe_class.is_collection else recipe_class.source
+            try:
+                write_sbom(destination, root, graph, sources, target)
+            except (OSError, ValueError, TypeError) as exc:
+                self.logger.error("Unable to write SBOM %s: %s", destination, exc)
+                return False
+            self.logger.info("Wrote SPDX SBOM to %s", destination)
         return True
 
     def print_recipe_details(
@@ -1908,11 +1904,14 @@ class Mussels:
                 f"Can't trust cookbook '{cookbook}'. Cookbook is unknown."
             )
 
+            return False
+
+        trusted_book = {**self.cookbooks[cookbook], "trusted": True}
+        if not self._store_config("cookbooks.json", {**self.cookbooks, cookbook: trusted_book}):
+            return False
+        self.cookbooks[cookbook] = trusted_book
         self.logger.info(f"'{cookbook}' cookbook is now trusted.")
-
-        self.cookbooks[cookbook]["trusted"] = True
-
-        self._store_config("cookbooks.json", self.cookbooks)
+        return True
 
     def config_add_cookbook(self, cookbook, author, url, trust=False):
         """

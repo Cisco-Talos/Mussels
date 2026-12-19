@@ -262,6 +262,11 @@ def recipe_clone(recipe: str, version: str, cookbook: str, dest: str):
     help="Re-build a recipe, even if already built. [optional]",
 )
 @click.option(
+    "--sbom",
+    is_flag=True,
+    help="Write sbom.spdx.json to the install directory after a successful build.",
+)
+@click.option(
     "--install", "-i", default="", help="Install directory. [optional] Default is: ~/.mussels/install/<target>"
 )
 @click.option(
@@ -280,6 +285,7 @@ def recipe_build(
     target: str,
     dry_run: bool,
     rebuild: bool,
+    sbom: bool,
     install: str,
     work_dir: str,
     log_dir: str,
@@ -299,7 +305,7 @@ def recipe_build(
     results = []
 
     success = my_mussels.build_recipe(
-        recipe, version, cookbook, target, results, dry_run, rebuild
+        recipe, version, cookbook, target, results, dry_run, rebuild, sbom=sbom
     )
     if success == False:
         sys.exit(1)
@@ -449,6 +455,11 @@ def clean_all():
 # Command Aliases
 #
 @cli.command("build")
+@click.option(
+    "--sbom",
+    is_flag=True,
+    help="Write sbom.spdx.json to the install directory after a successful build.",
+)
 @click.argument("recipe", required=True)
 @click.option(
     "--version",
@@ -493,6 +504,7 @@ def build_alias(
     target: str,
     dry_run: bool,
     rebuild: bool,
+    sbom: bool,
     install: str,
     work_dir: str,
     log_dir: str,
